@@ -51,6 +51,13 @@ data class DeviceCardItem(
     val badge: String? = null,
     /** 正在使用的起始时刻，用于计时。 */
     val startedAt: Long? = null,
+    /**
+     * 预计结束时刻（洗衣专用）。
+     *
+     * 洗衣机不看「已用多久」：用户关心的是几点能取衣服，所以副行显示
+     * 「预计结束 21:35」，并且**不挂每秒走动的计时器**（那一秒秒跳的数字没有任何意义）。
+     */
+    val endAt: Long? = null,
     /** 排序用时间戳。 */
     val at: Long = 0L,
 ) {

@@ -251,6 +251,62 @@ class WaterApi(
     }
 
     /**
+     * 结算专用：原样返回服务端账单列表。
+     *
+     * 和 [billList] 只差三处，都是为了「这一次用水」的结束态通知：
+     * 1. **不过滤 0 元单** —— 开了阀没出水也是一次真实的开关水，要告诉用户「未产生费用」
+     * 2. 解析设备编号，用于和当前会话精确匹配（`dev.id` 优先，其次列表层常见别名）
+     * 3. 返回独立模型 [SettleBill]，不经过账本、不落任何存储
+     *
+     * 账本同步继续走 [billList]，两边互不影响。
+     */
+    suspend fun billListForSettle(token: String, page: Int = 0): ApiResult<List<SettleBill>> = io {
+        val url = "$base/bill/lst-owner?page=$page&size=$BILL_PAGE_SIZE&hasCount=true&status=3"
+        val req = builder(url).header("Authorization", token).get().build()
+        call(req) { json ->
+            val array = json.optJSONArray("data") ?: return@call emptyList()
+            buildList {
+                for (i in 0 until array.length()) {
+                    val item = array.optJSONObject(i) ?: continue
+                    val id = item.optString("id")
+                    if (id.isBlank()) continue
+                    // utime 是结算时刻，ctime 是创建时刻；结算时刻更贴近实际用水结束
+                    val at = item.optLong("utime", 0L).takeIf { it > 0L }
+                        ?: item.optLong("ctime", 0L)
+                    if (at <= 0L) continue
+                    add(
+                        SettleBill(
+                            id = id,
+                            at = at,
+                            // 这里刻意保留 0 元：它就是「开了阀没出水」的凭据
+                            yuan = item.optDouble("payment", 0.0),
+                            deviceId = deviceIdOf(item, item.optJSONObject("data")),
+                            deviceName = deviceNameFromMsg(item.optString("msg")),
+                            type = item.optInt("type", -1),
+                            cata = if (item.has("cata")) item.optInt("cata", -1) else null,
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    /** 账单里的设备编号：`dev.id` 优先，其余是列表层的常见别名。 */
+    private fun deviceIdOf(item: JSONObject, data: JSONObject?): String? {
+        item.optJSONObject("dev")?.optString("id")?.trim()
+            ?.takeIf { it.isNotEmpty() }?.let { return it }
+        for (key in DEVICE_ID_KEYS) {
+            item.optString(key, "").trim().takeIf { it.isNotEmpty() }?.let { return it }
+        }
+        if (data != null) {
+            for (key in DEVICE_ID_KEYS) {
+                data.optString(key, "").trim().takeIf { it.isNotEmpty() }?.let { return it }
+            }
+        }
+        return null
+    }
+
+    /**
      * 账单详情，只有这里有用水量。
      *
      * 关键字段：`data.bill.dev.subs[0].out` 是本次用量（升），
@@ -365,6 +421,15 @@ class WaterApi(
         private val DEVICE_NAME = Regex("""设备\((.+?)\)""")
 
         /**
+         * 账单里可能出现的设备编号键名。
+         *
+         * `dev.id` 是详情接口里确认存在的位置（`dev.subs` / `dev.gene` 就在同一个对象里），
+         * 列表层是否有独立字段没有实证，所以按常见别名依次尝试 —— 全都取不到就返回 null，
+         * 由调用方退回设备名匹配。宁可退级，也不能匹配错。
+         */
+        private val DEVICE_ID_KEYS = arrayOf("did", "deviceId", "device_id")
+
+        /**
          * 单次请求条数。
          *
          * 实测（2026-11-11，官方 App token 直连 i.ilife798.com）：
@@ -374,4 +439,30 @@ class WaterApi(
          */
         const val BILL_PAGE_SIZE = 1000
     }
+}
+
+/**
+ * 结算通知用的一条账单。
+ *
+ * 不复用 [BillRecord]：账本是「只记真实消费」的口径（0 元单要过滤、编号不需要），
+ * 而结算要回答的是「刚才这一次到底发生了什么」——0 元单也得显示成「未产生费用」。
+ * 两个诉求相反，混在一个模型里迟早互相污染，所以单独开一条只读通道。
+ */
+data class SettleBill(
+    val id: String,
+    /** 结算时刻，毫秒。 */
+    val at: Long,
+    /** 实付金额，0 表示开了阀但没出水。 */
+    val yuan: Double,
+    /** 设备编号，取自 `dev.id` 或列表层别名；取不到为 null。 */
+    val deviceId: String?,
+    /** 设备名，从 `msg` 的 `设备(…)` 里提取。 */
+    val deviceName: String?,
+    /** 服务端单据类型，用水单是 91。 */
+    val type: Int,
+    /** 品类码，用水是 6；没有该字段时为 null。 */
+    val cata: Int?,
+) {
+    /** 是否是用水单。没有 `cata` 的老数据按用水处理，避免把账单全漏掉。 */
+    val isWater: Boolean get() = type == 91 && (cata == null || cata == 6)
 }

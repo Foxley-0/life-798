@@ -1,7 +1,12 @@
 package com.life798.mini.ui
 
 import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.life798.mini.BuildConfig
@@ -25,6 +30,7 @@ import com.life798.mini.core.PlatformSessionStore
 import com.life798.mini.core.PgBillSync
 import com.life798.mini.core.RawSession
 import com.life798.mini.core.SessionState
+import com.life798.mini.core.SessionWatchService
 import com.life798.mini.core.UpdateInfo
 import com.life798.mini.core.auth.Hui798Auth
 import com.life798.mini.core.auth.PangguaiAuth
@@ -195,6 +201,14 @@ data class UiState(
     val washingSessionId: String? = null,
     /** 状态页正在拉取最新状态，按钮显示「刷新中…」。 */
     val washingRefreshing: Boolean = false,
+    /**
+     * 洗衣机启动成功 +1。
+     *
+     * 一次性信号：界面拿它把「洗衣启动页」原地换成洗衣状态页，避免用户
+     * 停在一个「已启动、按钮全灰」的死页面上。用版本号而不是布尔量，
+     * 是因为同一次进程里可能连着洗好几单。
+     */
+    val washerLaunchTick: Int = 0,
 ) {
     fun account(platform: Platform): PlatformSession =
         accounts[platform] ?: PlatformSession(platform)
@@ -291,13 +305,35 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         api = washerApi,
         store = laundryStore,
         tokenProvider = { _ui.value.account(Platform.PANGGUAI).token },
-        emit = { list -> _ui.update { it.copy(laundrySessions = list) } },
+        emit = { list ->
+            _ui.update { it.copy(laundrySessions = list) }
+            // 有洗衣在跑就把看护服务叫起来（通知 + 结束时费用提示）；
+            // 它自己会在全部结束后退出，这里不需要配对地「停」
+            if (list.any { it.running }) SessionWatchService.start(app)
+        },
         // 轮询自己发现登录失效时，也走业务请求那条统一出口：
         // 置 EXPIRED 之后，扫描页提示条、设置页「已失效 / 重新登录」都会跟着出现。
         onAuthExpired = { code ->
             viewModelScope.launch { handleAuthError(Platform.PANGGUAI, code) }
         },
     )
+
+    /**
+     * 后台核对到设备已关闭。
+     *
+     * 只认「当前这一条」：服务会带上 deviceId，号码不符说明是上一轮的迟到广播，不能误清。
+     */
+    private val sessionEndReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != SessionWatchService.ACTION_SESSION_ENDED) return
+            val deviceId = intent.getStringExtra(SessionWatchService.EXTRA_DEVICE_ID).orEmpty()
+            val cur = _ui.value
+            val session = cur.session ?: return
+            if (deviceId.isNotBlank() && session.deviceId != deviceId) return
+            AppLog.i("Device", "后台检测到设备已关闭 did=${session.deviceId}")
+            _ui.value = cur.copy(session = null, closed = true)
+        }
+    }
 
     init {
         // 冷启动先恢复未结束的洗衣记录，卡片与倒计时不会被重启清掉
@@ -309,6 +345,13 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         // 加分类字段之前的 798 存量账单补上「淋浴」码（那批全是淋浴/热水龙头）。
         // 带落戳，只跑一次；没有账本时也只是一次 getLong + 一次 key 过滤。
         BillStore.backfillCategory(app)
+        // 看护服务在后台发现设备已关时，把「正在使用」从界面上收掉
+        ContextCompat.registerReceiver(
+            app,
+            sessionEndReceiver,
+            IntentFilter(SessionWatchService.ACTION_SESSION_ENDED),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
     }
 
     /** 同一个码 3 秒内只提示一次，否则每帧识别都会触发一次 */
@@ -1112,19 +1155,18 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         price: String,
     ) {
         val nqt = _ui.value.pangguaiWasher?.nqt.orEmpty()
-        laundryController.add(
-            LaundrySession(
-                orderNo = orderNo,
-                deviceId = ready.goods.goodsId,
-                nqt = nqt,
-                deviceName = ready.goods.name,
-                skuId = sku.skuId,
-                skuName = sku.name,
-                shopName = ready.goods.orgName,
-                price = price,
-                minutes = sku.unitMinutes,
-            )
+        val session = LaundrySession(
+            orderNo = orderNo,
+            deviceId = ready.goods.goodsId,
+            nqt = nqt,
+            deviceName = ready.goods.name,
+            skuId = sku.skuId,
+            skuName = sku.name,
+            shopName = ready.goods.orgName,
+            price = price,
+            minutes = sku.unitMinutes,
         )
+        laundryController.add(session)
         // 设备名这时才拿到，补回最近 7 天那条记录（扫码时只记了编号）
         if (nqt.isNotBlank()) pgDevicePrefs.updateName(nqt, ready.goods.name)
         val launch = PgWasherLaunch(
@@ -1142,9 +1184,14 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                 pangguaiWasher = it.pangguaiWasher?.copy(
                     launched = launch, busy = false, stage = "", error = null,
                     paymentSent = false, orderNo = "",
-                )
+                ),
+                // 同一次更新里带上「打开哪一页」，界面跳转时不会读到半截状态
+                washingSessionId = session.sessionId,
+                washerLaunchTick = it.washerLaunchTick + 1,
             )
         }
+        // 进状态页顺手拉一次详情，拿服务端最新的结束时间
+        refreshWashing()
     }
 
     /** 失败时保留 orderNo 供复用，避免重复下单。 */
@@ -1327,6 +1374,8 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                         message = null,
                         messageIsError = false
                     )
+                    // 开始看护：挂常驻通知，每分钟核对设备还在不在出水
+                    SessionWatchService.start(app)
 
                     // 补 gene.time：拿到就更新记录，拿不到就维持「只看是否出水」的弱判定
                     for (attempt in 1..SESSION_FINGERPRINT_ATTEMPTS) {
@@ -1376,7 +1425,6 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
             when (val r = api.devEnd(s.token, session.deviceId)) {
                 is ApiResult.Ok -> {
                     AppLog.i("Device", "关闭成功 did=${session.deviceId}")
-                    sessionStore.clear()
                     _ui.value = _ui.value.copy(
                         stopping = false,
                         session = null,
@@ -1384,8 +1432,11 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                         message = null,
                         messageIsError = false
                     )
-                    // 服务端结算实测要 6 秒左右，等一等再拉，
-                    // 这样用户切到「用量」页就能直接看到这一笔，不用手动下拉。
+                    // 记录不在这里清：交给看护服务，它要拿这条记录去轮询本次账单，
+                    // 清早了就没有结束态的「用量 + 费用」了。
+                    SessionWatchService.finish(app)
+                    // 服务端结算实测要 6 秒左右，账本由服务刷；
+                    // 用户切到「用量」页时再拉一次，保证看到的是最新一笔。
                     delay(BILL_SETTLE_DELAY_MS)
                     syncBills()
                 }
@@ -1479,6 +1530,8 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
                             closed = false,
                             sessionRestoreTick = _ui.value.sessionRestoreTick + 1
                         )
+                        // 认领回来的会话同样要看护，否则杀进程期间关水就没人知道
+                        SessionWatchService.start(app)
                         // 记录里没名字（启动那次请求失败）就补一次
                         if (saved.deviceName.isNullOrBlank()) loadDeviceName(saved.deviceId)
                     } else {
@@ -1625,6 +1678,7 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         super.onCleared()
+        runCatching { app.unregisterReceiver(sessionEndReceiver) }
         smsTimers.values.forEach { it.cancel() }
         updateJob?.cancel()
     }

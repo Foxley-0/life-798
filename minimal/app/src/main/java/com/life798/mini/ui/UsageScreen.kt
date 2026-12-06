@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -44,6 +45,7 @@ import com.life798.mini.core.BillStore
 import com.life798.mini.core.BillTotals
 import com.life798.mini.core.Platform
 import com.life798.mini.core.SplitTotals
+import com.life798.mini.core.mergeDailyLiters
 import com.life798.mini.ui.devicecard.DeviceIcons
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
@@ -64,14 +66,20 @@ import java.time.YearMonth
 
 /** 一次读取的账单快照。 */
 private data class BillSnapshot(
+    /** 当前 Tab 的明细 —— 列表只展示这一本账。 */
     val bills: List<BillRecord>,
+    /** 两个已登录平台的合计，顶部汇总用。 */
     val monthSplit: SplitTotals,
     val yearSplit: SplitTotals,
     val activeDays: Int,
-    /** 每天的饮水量，key 是「日」。 */
+    /** 每天的饮水量，key 是「日」。两本账合并后的值。 */
     val dailyDrink: Map<Int, Double>,
-    /** 每天的淋浴量，key 是「日」。 */
-    val dailyShower: Map<Int, Double>
+    /** 每天的淋浴量，key 是「日」。两本账合并后的值。 */
+    val dailyShower: Map<Int, Double>,
+    /** 对端平台本月的笔数，用于在合计脚注里标出构成。 */
+    val otherBills: Int,
+    /** 对端平台是否已登录。未登录时它不参与汇总，脚注里也不出现。 */
+    val otherActive: Boolean
 )
 
 /**
@@ -123,6 +131,24 @@ fun UsageScreen(
     // 账本按「平台 + 手机号」隔离。key 用 ownerKey 而不是 phone：
     // 同一手机号两个平台的 phone 相同，只用 phone 不会重建仓库，会读错账本。
     val store = remember(session.ownerKey) { BillStore(context, session.phone, platform) }
+
+    // 另一个平台：**只**用来算顶部汇总和折线，明细列表仍然只看当前 Tab 那本账。
+    // 未登录时 owner 为空，BillStore 内部 enabled=false 直接短路读空，
+    // 所以这里不需要判空 —— 单平台用户拿到的全是 0，汇总自然就等于他自己那本账。
+    val otherPlatform = Platform.entries.first { it != platform }
+    val otherSession = state.account(otherPlatform)
+    val otherStore = remember(otherSession.ownerKey) {
+        BillStore(context, otherSession.phone, otherPlatform)
+    }
+    // 对端的同步版本号也要进重算键，否则它那边同步完成后这里的汇总不会刷新
+    val otherRevision = if (otherPlatform == Platform.HUI798) {
+        state.billsRevision
+    } else {
+        state.pgBillsRevision
+    }
+    val otherSyncNow: (silent: Boolean) -> Unit =
+        if (otherPlatform == Platform.HUI798) onSyncHui798 else onSyncPangguai
+
     val scrollBehavior = MiuixScrollBehavior(rememberTopAppBarState())
 
     // 有账单的年份 / 月份，滚轮里只出现这些，空月份转不到
@@ -144,6 +170,13 @@ fun UsageScreen(
         if (store.shouldAutoSync()) syncNow(true)
     }
 
+    // 汇总要读另一本账，所以对端也得静默拉一次 —— 否则一个从没切到过那个 Tab 的用户，
+    // 汇总里属于对端的那一类永远是 0。只用单平台的用户 otherSession.isActive 为 false，
+    // 这里天然跳过，不会多发一次请求。
+    LaunchedEffect(otherPlatform, otherSession.isActive) {
+        if (otherSession.isActive && otherStore.shouldAutoSync()) otherSyncNow(true)
+    }
+
     // 当前选中的年月可能没有账单（比如刚跨月、或者同步前是空的），
     // 自动落到最近一个有记录的月份，避免进来就看到空白
     LaunchedEffect(years) {
@@ -157,14 +190,24 @@ fun UsageScreen(
         }
     }
 
-    val snapshot = remember(store, year, month, revision) {
+    val snapshot = remember(store, otherStore, year, month, revision, otherRevision, otherSession.isActive) {
         BillSnapshot(
             bills = store.monthBills(year, month),
-            monthSplit = store.monthSplit(year, month),
-            yearSplit = store.yearSplit(year),
+            // 汇总与折线取两本账之和：分类只认每笔自己的 category，与来自哪个平台无关。
+            // 所以「只用 798」拿到的是他自己那本账，「两个都用」才是两本相加。
+            monthSplit = store.monthSplit(year, month) + otherStore.monthSplit(year, month),
+            yearSplit = store.yearSplit(year) + otherStore.yearSplit(year),
             activeDays = store.monthDays(year, month),
-            dailyDrink = store.monthDailyLiters(year, month, BillRecord.CATEGORY_DRINK),
-            dailyShower = store.monthDailyLiters(year, month, BillRecord.CATEGORY_SHOWER)
+            dailyDrink = mergeDailyLiters(
+                store.monthDailyLiters(year, month, BillRecord.CATEGORY_DRINK),
+                otherStore.monthDailyLiters(year, month, BillRecord.CATEGORY_DRINK)
+            ),
+            dailyShower = mergeDailyLiters(
+                store.monthDailyLiters(year, month, BillRecord.CATEGORY_SHOWER),
+                otherStore.monthDailyLiters(year, month, BillRecord.CATEGORY_SHOWER)
+            ),
+            otherBills = otherStore.monthBills(year, month).size,
+            otherActive = otherSession.isActive
         )
     }
 
@@ -249,7 +292,12 @@ fun UsageScreen(
                         year = year,
                         month = month,
                         monthSplit = snapshot.monthSplit,
-                        yearSplit = snapshot.yearSplit
+                        yearSplit = snapshot.yearSplit,
+                        count = snapshot.bills.size,
+                        otherCount = snapshot.otherBills,
+                        currentShort = platformShort(platform),
+                        otherShort = platformShort(otherPlatform),
+                        otherActive = snapshot.otherActive
                     )
                 }
 
@@ -353,74 +401,128 @@ private fun SyncErrorCard(message: String) {
 /**
  * 汇总：所选月 / 所选年，各一块。
  *
- * 每块都拆成饮水、淋浴两行 —— 两个平台、两种水的单价都不一样，
- * 只给一个「24.65 升」看不出是接的水还是洗的澡。合计大字保留在最上面，
- * 下面两行是拆分，加起来正好等于合计。
+ * 每块的主体是**饮水、淋浴两张并列的卡**，各给升数和金额 —— 这是这个页面最该一眼看到的东西：
+ * 接了多少水、洗了多少澡，分开看才有意义。合计退到最下面一行小字，
+ * 因为两类相加等于合计，合计本身不携带额外信息。
+ *
+ * 数值来自**两个已登录平台的账本之和**（分类只认每笔自己的 category，与平台无关）。
+ * 只有一个平台登录时，对端贡献 0，这块显示的就是他自己那本账的真实数字。
  */
 @Composable
 private fun UsageSummaryCard(
     year: Int,
     month: Int,
     monthSplit: SplitTotals,
-    yearSplit: SplitTotals
+    yearSplit: SplitTotals,
+    count: Int,
+    otherCount: Int,
+    currentShort: String,
+    otherShort: String,
+    otherActive: Boolean
 ) {
+    // 只有两个平台都登录、且对端这个月确实有账单时，才标出构成。
+    // 单平台用户看到的是一个干净的数字，不该被「另一个平台 0 笔」打扰。
+    val source = if (otherActive && otherCount > 0) {
+        "$currentShort $count + $otherShort $otherCount 笔"
+    } else {
+        null
+    }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(20.dp)) {
-            SummaryBlock(label = "${month}月用水", split = monthSplit, highlight = false)
-            HorizontalDivider(Modifier.padding(vertical = 14.dp))
-            SummaryBlock(label = "${year}年用水", split = yearSplit, highlight = true)
+            SummaryBlock(
+                label = "${month}月用水",
+                split = monthSplit,
+                highlight = false,
+                source = source
+            )
+            HorizontalDivider(Modifier.padding(vertical = 16.dp))
+            // 年份块不标构成：笔数按月才有意义，年度的「多少笔」没人对得上
+            SummaryBlock(
+                label = "${year}年用水",
+                split = yearSplit,
+                highlight = true,
+                source = null
+            )
         }
     }
 }
 
-/** 一块汇总：标题 + 合计（升/元）+ 两类拆分。 */
+/** 一块汇总：标题（可选构成标注）+ 饮水/淋浴两张卡 + 合计脚注。 */
 @Composable
-private fun SummaryBlock(label: String, split: SplitTotals, highlight: Boolean) {
+private fun SummaryBlock(
+    label: String,
+    split: SplitTotals,
+    highlight: Boolean,
+    source: String?
+) {
     val cs = MiuixTheme.colorScheme
     Column {
-        Row(verticalAlignment = Alignment.Bottom) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = label,
                 modifier = Modifier.weight(1f),
                 fontSize = 13.sp,
                 color = cs.onSurfaceVariantSummary
             )
+            if (source != null) {
+                Text(text = source, fontSize = 11.sp, color = cs.onSurfaceVariantSummary)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            SplitCard(name = "饮水", totals = split.drink, dot = cs.primary)
+            SplitCard(name = "淋浴", totals = split.shower, dot = showerAccent())
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(text = "合计", fontSize = 12.sp, color = cs.onSurfaceVariantSummary)
+            Spacer(Modifier.width(8.dp))
             Text(
                 text = "${liters(split.all.liters)} 升",
-                fontSize = 24.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
                 color = if (highlight) cs.primary else cs.onSurface
             )
             Spacer(Modifier.width(8.dp))
-            Text(
-                text = yuan(split.all.yuan),
-                fontSize = 12.sp,
-                color = cs.onSurfaceVariantSummary
-            )
+            Text(text = yuan(split.all.yuan), fontSize = 12.sp, color = cs.onSurfaceVariantSummary)
         }
-        Spacer(Modifier.height(8.dp))
-        SplitLine(name = "饮水", totals = split.drink, dot = MiuixTheme.colorScheme.primary)
-        Spacer(Modifier.height(5.dp))
-        SplitLine(name = "淋浴", totals = split.shower, dot = showerAccent())
     }
 }
 
-/** 一类用水的单行：色点 + 名称 + 升数 + 金额。 */
+/**
+ * 一类用水的数值卡：色点 + 名称 + 升数 + 金额。
+ *
+ * 底色用 `onSurfaceVariantSummary` 的低透明叠加，而不是引入新主题色 ——
+ * 和账单行图标底的取色方式一致（见 [BillRow]），深浅色模式下都不会突兀。
+ */
 @Composable
-private fun SplitLine(name: String, totals: BillTotals, dot: Color) {
+private fun RowScope.SplitCard(name: String, totals: BillTotals, dot: Color) {
     val cs = MiuixTheme.colorScheme
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            Modifier
-                .size(6.dp)
-                .clip(CircleShape)
-                .background(dot)
+    Column(
+        modifier = Modifier
+            .weight(1f)
+            .clip(RoundedCornerShape(14.dp))
+            .background(cs.onSurfaceVariantSummary.copy(alpha = 0.07f))
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(dot)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(text = name, fontSize = 12.sp, color = cs.onSurfaceVariantSummary)
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "${liters(totals.liters)} 升",
+            fontSize = 22.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = cs.onSurface
         )
-        Spacer(Modifier.width(6.dp))
-        Text(text = name, fontSize = 12.sp, color = cs.onSurfaceSecondary)
-        Spacer(Modifier.width(10.dp))
-        Text(text = "${liters(totals.liters)} 升", fontSize = 12.sp, color = cs.onSurface)
-        Spacer(Modifier.width(6.dp))
+        Spacer(Modifier.height(2.dp))
         Text(text = yuan(totals.yuan), fontSize = 12.sp, color = cs.onSurfaceVariantSummary)
     }
 }
@@ -563,6 +665,10 @@ private fun billIcon(category: String?): ImageVector = when (category) {
     BillRecord.CATEGORY_SHOWER -> DeviceIcons.Shower
     else -> DeviceIcons.Drink
 }
+
+/** 汇总脚注里用的平台短名：`Platform.label` 是「惠生活798」「胖乖生活」，太长。 */
+private fun platformShort(platform: Platform): String =
+    if (platform == Platform.HUI798) "798" else "胖乖"
 
 /** 空状态：所选月份没有账单。 */
 @Composable

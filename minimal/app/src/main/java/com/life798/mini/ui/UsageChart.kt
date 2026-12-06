@@ -69,23 +69,18 @@ fun DailyUsageChart(
     val summary = cs.onSurfaceVariantSummary
 
     val count = drink.size
-    // 轴顶 = 单日两类之和的最大值（不是单条线的最大值），这样「最高」和曲线同尺度
+    // 轴顶取「两类各自单日峰值的较大者」。
+    // 合并两个平台后两类的量级可能差好几倍（饮水每月八九十升、淋浴只有十几升），
+    // 若按「两类之和」定轴顶，小的那条会整条贴到底边、和网格线挤在一起，两条线分不开。
+    // 取单类峰值能让两条线各自在纵向上铺开，同时保持各自数值的真实比例。
     val max = (0 until count).maxOfOrNull { index ->
-        drink[index].liters + (shower.getOrNull(index)?.liters ?: 0.0)
+        maxOf(drink[index].liters, shower.getOrNull(index)?.liters ?: 0.0)
     } ?: 0.0
 
     Column(modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("每日用水", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.weight(1f))
-            Text(
-                // 没有数据时右侧留空：中间那块已经写了「暂无数据」，
-                // 两处都写等于同一句话说了两遍
-                text = if (max > 0.0) "最高 ${liters(max)} 升" else "",
-                fontSize = 12.sp,
-                color = summary
-            )
-        }
+        // 标题右侧不再写「最高 X 升」：那个数字原本是「两类之和」的单日峰值，
+        // 和两条各自独立的线不是同一口径，放在一起只会让人对不上曲线。
+        Text("每日用水", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(12.dp))
 
         if (count == 0 || max <= 0.0) {
@@ -159,9 +154,12 @@ fun DailyUsageChart(
             Modifier.fillMaxWidth().padding(top = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            LegendDot(drinkColor, "饮水")
-            Spacer(Modifier.width(14.dp))
-            LegendDot(showerColor, "淋浴")
+            // 图例带上各自的月合计：既代替了原来右上角那个「最高」，
+            // 也让「图上的线」和「汇总卡里的数」能一眼对上。
+            LegendDot(drinkColor, "饮水", drink.sumOf { it.liters })
+            Spacer(Modifier.width(16.dp))
+            LegendDot(showerColor, "淋浴", shower.sumOf { it.liters })
+            Spacer(Modifier.weight(1f))
         }
 
         Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
@@ -174,9 +172,9 @@ fun DailyUsageChart(
     }
 }
 
-/** 图例：6dp 圆点 + 名称。 */
+/** 图例：6dp 圆点 + 名称 + 该类当月合计。 */
 @Composable
-private fun LegendDot(color: Color, label: String) {
+private fun LegendDot(color: Color, label: String, total: Double) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(
             Modifier
@@ -189,6 +187,12 @@ private fun LegendDot(color: Color, label: String) {
             text = label,
             fontSize = 11.sp,
             color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(
+            text = "${liters(total)} 升",
+            fontSize = 11.sp,
+            color = MiuixTheme.colorScheme.onSurface
         )
     }
 }

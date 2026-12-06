@@ -59,14 +59,21 @@ fun DeviceCard(
     onClick: () -> Unit,
 ) {
     val cs = MiuixTheme.colorScheme
-    // 只有「正在使用」的条目才起计时器；其余条目 active=false，ticker 直接不跑
+    // 淋浴/饮水按秒走；洗衣机按分钟走（「预计剩余 12 分钟」一分钟才变一次，
+    // 每秒重组没有意义）。
+    val perSecond = item.startedAt != null &&
+        !(item.kind == DeviceKind.WASHER && item.endAt != null)
+    val perMinute = item.kind == DeviceKind.WASHER && item.endAt != null
+    val ticking = perSecond || perMinute
     val now by produceState(
         initialValue = System.currentTimeMillis(),
         key1 = item.startedAt,
+        key2 = item.endAt,
+        key3 = ticking,
     ) {
-        while (item.startedAt != null) {
+        while (ticking) {
             value = System.currentTimeMillis()
-            delay(1000L)
+            delay(if (perMinute) 60_000L else 1_000L)
         }
     }
 
@@ -183,10 +190,40 @@ private fun iconOf(kind: DeviceKind): ImageVector = when (kind) {
  * 「正在使用」的计时优先于任何静态副行 —— 同一张卡在三个地方，只有这一行的内容不同。
  */
 private fun subtitleOf(item: DeviceCardItem, now: Long): String? {
+    // 洗衣机：用户关心「还要等多久」，不是「洗了多久」，也不只是一个时间点
+    if (item.kind == DeviceKind.WASHER && item.endAt != null) {
+        return washerRemainText(item.endAt, now)
+    }
     val startedAt = item.startedAt
     if (startedAt != null) return "正在使用 · ${elapsedLabel(now - startedAt)}"
     return item.subtitle
 }
+
+/**
+ * 洗衣剩余时长：`预计剩余 12 分钟 · 21:35`。
+ *
+ * 向上取整 —— 显示「剩 0 分钟」比「剩 1 分钟」更让人焦虑，实际也确实还在洗。
+ */
+private fun washerRemainText(endAt: Long, now: Long): String {
+    val clock = clockLabel(endAt)
+    val left = endAt - now
+    return when {
+        left <= 0L -> "即将结束 · $clock"
+        left < 60_000L -> "预计剩余不足 1 分钟 · $clock"
+        left < 3_600_000L -> {
+            val minutes = (left + 59_999L) / 60_000L
+            "预计剩余 $minutes 分钟 · $clock"
+        }
+        else -> {
+            val totalMinutes = (left + 59_999L) / 60_000L
+            "预计剩余 ${totalMinutes / 60} 小时 ${totalMinutes % 60} 分 · $clock"
+        }
+    }
+}
+
+/** 时刻文案：HH:mm。 */
+private fun clockLabel(at: Long): String =
+    java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(at))
 
 /** 已用时长：HH:mm:ss。时钟回拨/设备刚启动时按 0 处理，不显示负数。 */
 private fun elapsedLabel(elapsedMs: Long): String {

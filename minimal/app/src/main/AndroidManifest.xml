@@ -12,6 +12,16 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- 前台服务保活 + 通知（Android 13 起通知需运行时授权） -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!--
+      实时更新（Live Updates，Android 16 起）的准入权限。
+      这是普通权限，安装即给，不会弹窗；用户可以在系统设置里单独关掉。
+      没有它通知照样能发，只是不会被提升成状态栏胶囊。
+    -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
 
     <uses-feature
         android:name="android.hardware.camera"
@@ -42,6 +52,25 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!--
+          设备状态看护：淋浴 / 洗衣进行时挂一条常驻通知，每分钟核对设备还在不在出水。
+          specialUse 是唯一对得上的类型 —— 它既不是定位也不是通话，
+          用途写在下面的 property 里，系统设置页会原样显示。
+        -->
+        <service
+            android:name=".core.SessionWatchService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="显示淋浴、洗衣进行中的状态并核对设备是否已关闭" />
+        </service>
+
+        <!-- 结束态通知上的「知道了」：点一下就收掉那条常驻通知 -->
+        <receiver
+            android:name=".core.NotifyAckReceiver"
+            android:exported="false" />
     </application>
 
 </manifest>

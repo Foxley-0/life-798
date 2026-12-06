@@ -115,8 +115,9 @@ class DeviceSource(
                         deviceId = s.nqt.ifBlank { s.deviceId },
                         kind = DeviceKind.WASHER,
                         title = title(Platform.PANGGUAI, s.deviceName, s.deviceId),
-                        // 洗衣机没有「已用时长」的通用口径，用剩余时间更有意义
+                        // 洗衣机没有「已用时长」的通用口径，用预计结束时间更有意义
                         startedAt = s.startedAtMillis,
+                        endAt = s.expectedEndMillis,
                         at = s.startedAtMillis,
                     )
                 )

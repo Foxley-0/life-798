@@ -78,6 +78,35 @@ data class SplitTotals(val drink: BillTotals, val shower: BillTotals) {
     /** 两类相加，等于不分类型时的合计。 */
     val all: BillTotals
         get() = BillTotals(drink.liters + shower.liters, drink.yuan + shower.yuan)
+
+    /**
+     * 两本账的拆分合计相加 —— 跨平台汇总用。
+     *
+     * 分类只认每一笔自己的 `category`，与来自哪个平台无关：798 的饮水单、
+     * 胖乖的淋浴单都会各归各位。所以相加只是把两个数据源的同类数值累起来，
+     * 不做任何「798 就是淋浴、胖乖就是饮水」的假设。
+     *
+     * 只在渲染时算，**不落盘**：换账号后两个 [BillStore] 各自重建，
+     * 汇总随之重算，不会留下上一账号的残值。
+     */
+    operator fun plus(other: SplitTotals): SplitTotals = SplitTotals(
+        drink = BillTotals(drink.liters + other.drink.liters, drink.yuan + other.drink.yuan),
+        shower = BillTotals(shower.liters + other.shower.liters, shower.yuan + other.shower.yuan)
+    )
+}
+
+/**
+ * 两个账本的「按天升数」相加，供跨平台折线图使用。
+ *
+ * 两边都只在有账单的日子出现 key，所以按并集累加，缺的那天当 0 ——
+ * 正好符合折线的语义（那天没在这一类用水）。返回新 Map，不改入参。
+ */
+fun mergeDailyLiters(a: Map<Int, Double>, b: Map<Int, Double>): Map<Int, Double> {
+    if (b.isEmpty()) return a
+    if (a.isEmpty()) return b
+    val out = a.toMutableMap()
+    b.forEach { (day, value) -> out[day] = (out[day] ?: 0.0) + value }
+    return out
 }
 
 /**

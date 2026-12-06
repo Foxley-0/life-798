@@ -326,13 +326,27 @@ private fun MiniApp(
 
     // 冷启动对账成功（服务端确认还在出水）→ 直接回到用水页。
     // 胖乖用水启动成功 → 原地把启动页换成用水页（不进栈，返回不会退回旧启动页）
-    LaunchedEffect(waterState.phase, stack) {
-        if (waterState.phase == PgWaterPhase.RUNNING &&
+    LaunchedEffect(waterState.phase, stack) {        if (waterState.phase == PgWaterPhase.RUNNING &&
             stack.lastOrNull() == Route.PANGGUAI_WATER_START.name
         ) {
             AppLog.i("Nav", "胖乖用水启动成功，启动页 → 用水页")
             navForward = true
             stack = stack.dropLast(1) + Route.PANGGUAI_WATER_USING.name
+        }
+    }
+
+    // 洗衣机启动成功 → 原地把「洗衣启动页」换成状态页。
+    // 不留在启动页：那里的按钮全部变灰，只能干看着，用户要的是「还剩多久」。
+    // 替换而不是叠加，返回键直接回扫码页。
+    LaunchedEffect(state.washerLaunchTick) {
+        if (state.washerLaunchTick <= 0) return@LaunchedEffect
+        if (stack.lastOrNull() == Route.PANGGUAI_WASHING.name) return@LaunchedEffect
+        AppLog.i("Nav", "洗衣启动成功，启动页 → 洗衣状态页")
+        navForward = true
+        stack = if (stack.lastOrNull() == Route.PANGGUAI_START.name) {
+            stack.dropLast(1) + Route.PANGGUAI_WASHING.name
+        } else {
+            stack + Route.PANGGUAI_WASHING.name
         }
     }
 
