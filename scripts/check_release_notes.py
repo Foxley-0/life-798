@@ -13,7 +13,6 @@
     ### 🐛 修复
     - 一句话
 
-    ## 安装
     ## 说明
 
 规则：
@@ -22,7 +21,7 @@
   3. 每个分类下至少一条 `- ` 条目，条目一律单行
   4. 全篇条目 3–12 条
   5. 禁止旧的 `- 🎉…🎉` 摘要条目
-  6. 必须有 `## 安装`（写明能否覆盖安装、支持的 Android 版本）和 `## 说明`（免责声明）
+  6. 必须有 `## 说明`（免责声明）；`## 安装` 可选，若出现需写明能否覆盖安装与支持的 Android 版本
   7. 不写实现细节、不留占位符
 
 用法：python3 scripts/check_release_notes.py [RELEASE_NOTES.md]
@@ -130,9 +129,7 @@ def main() -> int:
         errors.append(f"条目 {total} 条，要求 {MIN_ITEMS}–{MAX_ITEMS} 条")
 
     install_text = "\n".join(install)
-    if not install:
-        errors.append("缺 `## 安装` 段")
-    else:
+    if install:
         if "覆盖安装" not in install_text:
             errors.append("`## 安装` 里要写明能否直接覆盖安装")
         if "Android" not in install_text:

@@ -448,7 +448,7 @@ private fun SectionTitle(title: String) {
 }
 
 private const val LOGO_SPACER_KEY = "logoSpacer"
-private const val DEVELOPER_URL = "https://github.com/Foxley-0/life-798"
+private const val DEVELOPER_URL = "https://github.com/Foxley-0/YiShuiTong"
 
 /**
  * 标题艺术字：霞鹜漫黑（LXGW Marker Gothic）只保留「一水通」三个字的子集，1.8 KB。

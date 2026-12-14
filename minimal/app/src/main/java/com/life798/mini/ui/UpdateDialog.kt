@@ -60,7 +60,7 @@ fun UpdateDialog(
 ) {
     if (info == null) return
 
-    val notes = remember(info.body) { parseUpdateNotes(info.body) }
+    val blocks = remember(info.body) { parseReleaseBody(info.body) }
 
     OverlayDialog(
         show = true,
@@ -76,11 +76,10 @@ fun UpdateDialog(
         ) {
             TitleRow(from = BuildConfig.VERSION_NAME, to = info.version)
 
-            // 一条说明都没有（老 release 的正文是固定模板）时整块隐藏，
-            // 不留一个空框
-            if (notes.isNotEmpty()) {
+            // 一条说明都没有时整块隐藏，不留一个空框
+            if (blocks.isNotEmpty()) {
                 Spacer(Modifier.height(16.dp))
-                NotesBox(notes)
+                NotesBox(blocks)
             }
 
             Spacer(Modifier.height(22.dp))
@@ -177,7 +176,7 @@ private fun TitleRow(from: String, to: String) {
  * 右边距 5dp + 条宽仍在 16dp 内边距之内，正文不会被压住。
  */
 @Composable
-private fun NotesBox(notes: List<String>) {
+private fun NotesBox(blocks: List<ReleaseBlock>) {
     val scrollState = rememberScrollState()
 
     Box(
@@ -195,18 +194,35 @@ private fun NotesBox(notes: List<String>) {
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            notes.forEach { note ->
-                Row {
-                    Box(
-                        modifier = Modifier
-                            .padding(top = 7.dp)
-                            .size(3.dp)
-                            .clip(CircleShape)
-                            .background(MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            blocks.forEach { block ->
+                when (block) {
+                    is ReleaseBlock.Heading -> Text(
+                        text = block.text,
+                        fontSize = if (block.level <= 2) 15.sp else 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        lineHeight = 20.sp,
+                        color = MiuixTheme.colorScheme.onSurface,
                     )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = note,
+
+                    is ReleaseBlock.Bullet -> Row {
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 7.dp)
+                                .size(3.dp)
+                                .clip(CircleShape)
+                                .background(MiuixTheme.colorScheme.onSurfaceVariantSummary)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = block.text,
+                            fontSize = 13.sp,
+                            lineHeight = 21.sp,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                    }
+
+                    is ReleaseBlock.Paragraph -> Text(
+                        text = block.text,
                         fontSize = 13.sp,
                         lineHeight = 21.sp,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
@@ -227,36 +243,60 @@ private fun NotesBox(notes: List<String>) {
     }
 }
 
+private sealed interface ReleaseBlock {
+    data class Heading(val text: String, val level: Int) : ReleaseBlock
+    data class Bullet(val text: String) : ReleaseBlock
+    data class Paragraph(val text: String) : ReleaseBlock
+}
+
+private val HEADING = Regex("""^(#{1,6})\s+(.+)$""")
 private val BULLET_PREFIXES = listOf("- ", "* ", "• ")
 private val ORDERED_PREFIX = Regex("""^\d+[.、)]\s*""")
 
 /**
- * 从 release 正文里抽出变更条目。
+ * 把 release 正文按行拆成标题、列表项与段落，弹窗里渲染完整说明。
  *
- * 只认列表行首：`- ` / `* ` / `• ` / `1. `。其余（标题、空行、分隔线、
- * 正文段落）一律跳过 —— 宁可少显示，也不要把一整段功能清单塞进弹窗。
- *
- * 条数不设上限，多了靠滚动。
+ * 只去掉 Markdown 标记本身（`#`、`**`、反引号），正文一个字都不丢：
+ * 版本号、新增/优化/修复分类、安装说明和免责声明都要能看到。
+ * 空行不单独成段，块之间的间距由列表的 verticalArrangement 统一控制。
  */
-private fun parseUpdateNotes(body: String): List<String> {
+private fun parseReleaseBody(body: String): List<ReleaseBlock> {
     if (body.isBlank()) return emptyList()
 
-    val out = mutableListOf<String>()
+    val out = mutableListOf<ReleaseBlock>()
     body.lineSequence().forEach { raw ->
         val line = raw.trim()
+        if (line.isEmpty()) return@forEach
 
-        val stripped = when {
-            BULLET_PREFIXES.any { line.startsWith(it) } -> line.substring(2)
-            ORDERED_PREFIX.containsMatchIn(line) -> ORDERED_PREFIX.replace(line, "")
-            else -> return@forEach
+        val heading = HEADING.matchEntire(line)
+        if (heading != null) {
+            val text = cleanInline(heading.groupValues[2])
+            if (text.isNotEmpty()) {
+                out += ReleaseBlock.Heading(text, heading.groupValues[1].length)
+            }
+            return@forEach
         }
 
-        val text = stripped
-            .replace("**", "")
-            .replace("`", "")
-            .trim()
+        val bullet = BULLET_PREFIXES.firstOrNull { line.startsWith(it) }
+        if (bullet != null) {
+            val text = cleanInline(line.substring(bullet.length))
+            if (text.isNotEmpty()) out += ReleaseBlock.Bullet(text)
+            return@forEach
+        }
 
-        if (text.isNotEmpty()) out += text
+        if (ORDERED_PREFIX.containsMatchIn(line)) {
+            val text = cleanInline(ORDERED_PREFIX.replace(line, ""))
+            if (text.isNotEmpty()) out += ReleaseBlock.Bullet(text)
+            return@forEach
+        }
+
+        val text = cleanInline(line)
+        if (text.isNotEmpty()) out += ReleaseBlock.Paragraph(text)
     }
     return out
 }
+
+private fun cleanInline(text: String): String =
+    text.replace("**", "")
+        .replace("`", "")
+        .trim()

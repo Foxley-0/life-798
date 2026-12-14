@@ -10,16 +10,15 @@ import java.util.concurrent.TimeUnit
 /**
  * 给 GitHub Release 资产找一个真正能下载的地址。
  *
- * 2026-11-03 实测（v1.4.0 资产，Range 只取前 2KB）：
- *   github.com/…/releases/download/…  → 302 → objects.githubusercontent.com，206，1.24s  ✅
- *   ghfast.top/<原链>                  → 206，但 11.7s / 17.8s / 一次 20s 超时  ⚠️
- *   gh-proxy.com / ghproxy.net / 其余  → 000 或 403                        ❌
+ * 2026-12-14 复测（Release APK，Range 只取前 2KB，单次 6 秒超时）：
+ *   原链直连                           → 当前网络超时                         ❌
+ *   xsadwsd.kdns.fr/<原链>             → 5/5 通过，206，最快                 ✅
+ *   gh-proxy.com/<原链>                → 5/5 通过，206                        ✅
+ *   github.ednovas.xyz / fastgit.cc    → 波动较大，多次超时                   ⚠️
+ *   ghfast.top/<原链>                  → 超时，12 月已从推荐列表移除           ❌
  *
- * 结论：**原链优先**。之前记的「github.com 直连不通」测的是主站网页，
- * release 下载走的是 objects.githubusercontent.com，那个域名是通的。
- *
- * 镜像只留 ghfast.top 一个 —— 它是唯一测出过 206 的，其余全是 000/403，
- * 留着只会让失败路径多等 2 个超时。
+ * 结论：**原链优先**，原链探测不通再依次试两个镜像。
+ * 镜像只留两个 —— 每个失败要等满 6 秒，留太多会让「准备中…」卡太久。
  *
  * 顺序试而不是并行：并行要处理竞态和取消传播，是这个功能里最容易出 bug 的一段，
  * 而原链成功的典型耗时只有 1 秒出头，顺序试的代价可以忽略。
@@ -31,7 +30,8 @@ object GithubMirror {
      * 以后有站挂了/复活了，只改这个数组，别的地方不用动。
      */
     private val MIRRORS = listOf(
-        "https://ghfast.top/",
+        "https://xsadwsd.kdns.fr/",
+        "https://gh-proxy.com/",
     )
 
     /**

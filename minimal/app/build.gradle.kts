@@ -22,11 +22,11 @@ android {
         applicationId = "com.life798.mini"
         minSdk = 26
         targetSdk = 35
-        // 2.4.0 —— 淋浴/洗衣进度改用系统原生实时通知，关水自动结算并给出本次用量费用。
-        // versionCode 37 接在 2.3.0(36) 之后，保证从任何旧包都能直接覆盖安装。
+        // 2.5.0 —— 通知权限引导、未登录提醒可选永不提醒、完整更新说明与更新线路调整。
+        // versionCode 38 接在 2.4.0(37) 之后，保证从任何旧包都能直接覆盖安装。
         // 版本号只进不退：beta 用满 2.0.x 之后，正式版直接上 2.1.0。
-        versionCode = 37
-        versionName = "2.4.0"
+        versionCode = 38
+        versionName = "2.5.0"
 
         buildConfigField("String", "API_GATEWAY", "\"${secret("API_GATEWAY")}\"")
         buildConfigField("String", "APP_SIGN_SALT", "\"${secret("APP_SIGN_SALT")}\"")

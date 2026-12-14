@@ -93,6 +93,6 @@ class UpdateApi(private val repo: String = DEFAULT_REPO) {
     }
 
     private companion object {
-        const val DEFAULT_REPO = "Foxley-0/life-798"
+        const val DEFAULT_REPO = "Foxley-0/YiShuiTong"
     }
 }
