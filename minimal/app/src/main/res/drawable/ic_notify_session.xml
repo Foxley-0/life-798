@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  通知栏图标（单色）。
+  系统只取 alpha 通道重新着色，所以必须是实心轮廓、不能带背景色块。
+  图形与桌面图标同一套：一滴水 + 两道涟漪。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,30 C54,30 68,46 68,55 A14,14 0 1 1 40,55 C40,46 54,30 54,30 Z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="4.5"
+        android:strokeLineCap="round"
+        android:pathData="M32,75 Q43,69 54,75 T76,75" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3.5"
+        android:strokeLineCap="round"
+        android:pathData="M38,85 Q46,81 54,85 T70,85" />
+</vector>
